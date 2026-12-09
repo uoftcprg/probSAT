@@ -18,6 +18,8 @@
 #include <getopt.h>
 #include <signal.h>
 
+#include "wm.h"
+
 #define MAXCLAUSELENGTH 10000 //maximum number of literals per clause //TODO: eliminate this limit
 #define STOREBLOCK  20000
 # undef LLONG_MAX
@@ -96,6 +98,10 @@ int bestNumFalse;
 //parameters flags - indicates if the parameters were set on the command line
 int cm_spec = 0, cb_spec = 0, fct_spec = 0, caching_spec = 0;
 
+//watermark: keyed initial assignment (--wmkey) and flip weight 1 + wmBias towards it (--wmbias)
+char *wmKey = NULL, *wmPhase = NULL;
+double wmBias = 0;
+
 inline int abs(int a) {
 	return (a < 0) ? -a : a;
 }
@@ -162,7 +168,7 @@ void printSolution() {
 		else
 			printf("%d ", -i);
 	}
-
+	printf("0\n");
 }
 
 static inline void printStatsEndFlip() {
@@ -306,6 +312,14 @@ static inline void parseFile() {
 	fclose(fp);
 }
 
+static void setupWatermark() {
+	int i;
+	wm_key key = wm_make_key(wmKey);
+	wmPhase = (char*) malloc(sizeof(char) * (numVars + 1));
+	for (i = 1; i <= numVars; i++)
+		wmPhase[i] = wm_phase(key, i);
+}
+
 static inline void init() {
 	ticks_per_second = sysconf(_SC_CLK_TCK);
 	register int i, j;
@@ -317,7 +331,7 @@ static inline void init() {
 	}
 
 	for (i = 1; i <= numVars; i++) {
-		atom[i] = rand() % 2;
+		atom[i] = wmPhase ? wmPhase[i] : rand() % 2;
 		breaks[i] = 0;
 	}
 	//pass trough all clauses and apply the assignment previously generated
@@ -386,6 +400,8 @@ static inline void pickAndFlipNC() {
 			j++;
 		}
 		probs[i] = probsBreak[breaks[i]];
+		if (wmPhase && (lit > 0) == wmPhase[abs(lit)])
+			probs[i] *= 1 + wmBias;
 		sumProb += probs[i];
 		i++;
 	}
@@ -443,6 +459,8 @@ static inline void pickAndFlip() {
 	i = 0;
 	while ((var = abs(clause[rClause][i]))) {
 		probs[i] = probsBreak[breaks[var]];
+		if (wmPhase && (clause[rClause][i] > 0) == wmPhase[var])
+			probs[i] *= 1 + wmBias;
 		sumProb += probs[i];
 		i++;
 	}
@@ -576,7 +594,7 @@ void initExp() {
 void parseParameters(int argc, char *argv[]) {
 	//define the argument parser
 	static struct option long_options[] =
-			{ { "fct", required_argument, 0, 'f' }, { "caching", required_argument, 0, 'c' }, { "eps", required_argument, 0, 'e' }, { "cb", required_argument, 0, 'b' }, { "runs", required_argument, 0, 't' }, { "maxflips", required_argument, 0, 'm' }, { "printSolution", no_argument, 0, 'a' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
+			{ { "fct", required_argument, 0, 'f' }, { "caching", required_argument, 0, 'c' }, { "eps", required_argument, 0, 'e' }, { "cb", required_argument, 0, 'b' }, { "runs", required_argument, 0, 't' }, { "maxflips", required_argument, 0, 'm' }, { "printSolution", no_argument, 0, 'a' }, { "help", no_argument, 0, 'h' }, { "wmkey", required_argument, 0, 1001 }, { "wmbias", required_argument, 0, 1002 }, { 0, 0, 0, 0 } };
 
 	while (optind < argc) {
 		int index = -1;
@@ -616,6 +634,12 @@ void parseParameters(int argc, char *argv[]) {
 			break;
 		case 'a': //print assignment for variables at the end
 			printSol = 1;
+			break;
+		case 1001:
+			wmKey = optarg;
+			break;
+		case 1002:
+			wmBias = atof(optarg);
 			break;
 		case 0: /* all parameter that do not */
 			/* appear in the optstring */
@@ -715,6 +739,8 @@ int main(int argc, char *argv[]) {
 	parseFile();
 	printFormulaProperties();
 	setupParameters(); //call only after parsing file!!!
+	if (wmKey)
+		setupWatermark();
 	initLookUpTable(); //Initialize the look up table
 	setupSignalHandler();
 	printSolverParameters();
